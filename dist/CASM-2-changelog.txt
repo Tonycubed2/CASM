@@ -1,0 +1,9 @@
+Fixed: version 1.8 was missing three of its four compiled scripts, so the MCM menu, autosaves, event saves and hotkeys did not work.
+Fixed: the menu now registers itself again each time a save is loaded.
+Fixed: every character gets its own number in the save name, so characters with the same name, or a name without English letters, no longer overwrite each other's saves.
+Fixed: changing or disabling one hotkey no longer stops the other when both use the same key.
+Fixed: resetting an option to its default now works on every option in the menu.
+Fixed: debug messages only show when the cooldown allows a save.
+Fixed: real autosaves no longer use up numbered save slots.
+New: with "Use Real Autosaves" on, the quickload key loads the last save made or loaded since the game was started, whatever made it. This uses the new CASM.dll and needs Address Library. Without Address Library, or on Skyrim VR, it loads the last numbered CASM save as before.
+New: menu text in French, German, Italian, Spanish, Polish, Czech, Russian and Japanese.

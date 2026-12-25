@@ -1,0 +1,127 @@
+name: Upload to Nexus Mods
+
+# Runs by itself on a push to main that adds or changes a release zip or the VERSION file: the version is read from
+# VERSION, the zip is dist/CASM-<version>.zip (built on Tony's PC, nothing is built here), and the changelog is
+# dist/CASM-<version>-changelog.txt (one line per entry). Skipped when release v<version> already exists.
+# Manual fallback: Actions tab -> "Upload to Nexus Mods" -> Run workflow.
+#
+# Needs, in the "nexus" environment (Settings -> Environments -> nexus):
+#   secret   NEXUSMODS_API_KEY  - personal API key from nexusmods.com/settings/api-keys
+#   variable NEXUSMODS_FILE_ID  - optional; "File ID" of the main file (Files tab -> Advanced -> API).
+#                                 When it is not set, the file is looked up by name on the mod page; if that does
+#                                 not give exactly one file, the run stops, lists the files and uploads nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dist/CASM-*.zip"
+      - "VERSION"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version (e.g. 2): uploads dist/CASM-<version>.zip; empty = the VERSION file"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    environment: nexus
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Version, changelog and settings
+        id: in
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          HAS_KEY: ${{ secrets.NEXUSMODS_API_KEY != '' }}
+        run: |
+          version="$IN_VERSION"
+          if [ -z "$version" ]; then version="$(tr -d ' \r\n' < VERSION)"; fi
+          if [ -z "$version" ]; then echo "::error::No version (VERSION file is empty)"; exit 1; fi
+          log="dist/CASM-$version-changelog.txt"
+          text=""; if [ -f "$log" ]; then text="$(tr -d '\r' < "$log")"; fi
+          skip=false
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::Secret NEXUSMODS_API_KEY is not set in the nexus environment - not uploading"; skip=true
+          elif [ -z "$IN_VERSION" ] && gh release view "v$version" > /dev/null 2>&1; then
+            echo "v$version is already released - nothing to do"; skip=true
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          { echo "text<<CHANGELOG_EOF"; printf '%s\n' "$text"; echo "CHANGELOG_EOF"; } >> "$GITHUB_OUTPUT"
+
+      - name: Make sure the zip is there and complete
+        if: steps.in.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.in.outputs.version }}
+        run: |
+          zip="dist/CASM-$VERSION.zip"
+          if [ ! -f "$zip" ]; then echo "::error::$zip is not in the repository"; exit 1; fi
+          unzip -l "$zip"
+          for f in CASM.esp SEQ/CASM.seq Scripts/casm.pex Scripts/casmconfigmenu.pex Scripts/casmupdate.pex Scripts/casmutil.pex Scripts/casmnative.pex SKSE/Plugins/CASM.dll Interface/Translations/CASM_ENGLISH.txt SKSE/Plugins/CASM/licenses/GPL-3.0.txt SKSE/Plugins/CASM/licenses/CASM-MIT.txt SKSE/Plugins/CASM/source/src/Main.cpp; do
+            if ! unzip -l "$zip" "$f" > /dev/null; then echo "::error::MISSING $f in $zip - not uploading"; exit 1; fi
+          done
+          cp "$zip" CASM.zip
+
+      - name: Find the main file on Nexus
+        id: ids
+        if: steps.in.outputs.skip != 'true'
+        shell: bash
+        env:
+          KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          FILE_ID: ${{ vars.NEXUSMODS_FILE_ID }}
+          NAME: SPT CASM Auto Save System
+        run: |
+          get() {
+            code=$(curl -sS -o "$2" -w '%{http_code}' -H "apikey: $KEY" -H "User-Agent: CASM-release" "https://api.nexusmods.com/v3$1")
+            if [ "$code" != "200" ]; then echo "::error::GET $1 -> HTTP $code: $(head -c 300 "$2")"; exit 1; fi
+          }
+          get /games/skyrimspecialedition/mods/29877 mod.json
+          mod=$(jq -r '.data.id' mod.json)
+          if [ -z "$FILE_ID" ]; then
+            get "/mods/$mod/files" files.json
+            jq -r '.data.mod_files[] | "\(.id)  \(.name)  active: \(.is_active)"' files.json
+            FILE_ID=$(jq -r --arg n "$NAME" '[.data.mod_files[] | select(.is_active and ((.name | ascii_downcase | gsub("[ _]+"; " ")) == ($n | ascii_downcase))) | .id] | if length == 1 then .[0] else "" end' files.json)
+            if [ -z "$FILE_ID" ]; then echo "::error::Not exactly one active file named '$NAME'. Set the variable NEXUSMODS_FILE_ID in the nexus environment. Nothing uploaded."; exit 1; fi
+          fi
+          echo "mod=$mod" >> "$GITHUB_OUTPUT"
+          echo "file=$FILE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to Nexus Mods
+        if: steps.in.outputs.skip != 'true'
+        uses: Nexus-Mods/upload-action@main
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          file_id: ${{ steps.ids.outputs.file }}
+          filename: CASM.zip
+          display_name: SPT CASM Auto Save System
+          version: ${{ steps.in.outputs.version }}
+          mod_id: ${{ steps.ids.outputs.mod }}
+          changelog: ${{ steps.in.outputs.text }}
+          allow_mod_manager_download: "true"
+          update_mod_version: true
+
+      - name: Create the GitHub release
+        if: steps.in.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.in.outputs.version }}
+          NOTES: ${{ steps.in.outputs.text }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists, leaving it as it is"
+          else
+            printf '%s\n' "${NOTES:-CASM $VERSION}" > notes.txt
+            gh release create "$tag" "dist/CASM-$VERSION.zip" --target "$GITHUB_SHA" --title "CASM $VERSION" --notes-file notes.txt
+          fi
