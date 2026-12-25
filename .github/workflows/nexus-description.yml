@@ -1,0 +1,44 @@
+name: Update Nexus page text
+
+# Runs by itself when nexus/description.bbcode changes on main, and sends it to the mod page
+# (Nexus API: PATCH /mods/{id}). Then reads the page back and fails if the text is not there.
+# Manual run (Actions tab -> Run workflow) still works as a fallback. The short summary is not touched.
+# Needs the NEXUSMODS_API_KEY secret in the "nexus" environment (same as the upload workflow).
+
+on:
+  push:
+    branches: [main]
+    paths: [nexus/description.bbcode]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    environment: nexus
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Send description
+        env:
+          KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          MOD_ID: "7318624302261"
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Secret NEXUSMODS_API_KEY is missing in the nexus environment"; exit 1; fi
+          h=(-H "apikey: $KEY" -H "User-Agent: CASM-release")
+          body=$(jq -n --rawfile d nexus/description.bbcode '{description: ($d | gsub("\r"; ""))}')
+          code=$(curl -sS -o resp.json -w '%{http_code}' -X PATCH "${h[@]}" -H "Content-Type: application/json" \
+            --data "$body" "https://api.nexusmods.com/v3/mods/$MOD_ID")
+          echo "HTTP $code"; cat resp.json 2>/dev/null; echo
+          if [ "$code" != "204" ]; then echo "::error::Nexus refused the page update (HTTP $code): $(head -c 300 resp.json)"; exit 1; fi
+          sleep 5
+          curl -sS "${h[@]}" "https://api.nexusmods.com/v3/mods/$MOD_ID" -o now.json
+          norm() { sed 's/<br *\/>//g' | tr -d '\r' | tr -s ' \n' '\n\n' | sed '/^$/d'; }
+          jq -r '.data.description' now.json | norm > now.txt
+          norm < nexus/description.bbcode > want.txt
+          if diff want.txt now.txt > d.txt; then echo "Page text matches nexus/description.bbcode"; else head -40 d.txt; echo "::error::Page text differs from nexus/description.bbcode"; exit 1; fi
