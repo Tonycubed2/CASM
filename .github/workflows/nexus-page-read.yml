@@ -1,0 +1,33 @@
+name: Read Nexus page text
+
+# Reads the current description and summary of the mod page and keeps them as a download of the run
+# ("nexus-page"). Changes nothing on Nexus. Runs when this file changes, or by hand (Actions tab -> Run workflow).
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/nexus-page-read.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    environment: nexus
+    steps:
+      - name: Read the page
+        env:
+          KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+        run: |
+          for u in v1/games/skyrimspecialedition/mods/29877.json v3/games/skyrimspecialedition/mods/29877 v3/mods/7318624302261; do
+            f="$(echo "$u" | tr '/' '_').json"
+            code=$(curl -sS -o "$f" -w '%{http_code}' -H "apikey: $KEY" -H "User-Agent: CASM-release" "https://api.nexusmods.com/$u")
+            echo "$u HTTP $code keys: $(jq -c 'if .data then .data else . end | keys' "$f" 2>/dev/null)"
+          done
+          echo "BEGIN_PAGE"
+          jq '{summary, description, version}' v1_games_skyrimspecialedition_mods_29877.json.json | base64 -w 160
+          echo "END_PAGE"
+          jq '.data | {summary, description}' v3_games_skyrimspecialedition_mods_29877.json > v3.json || true
+          echo "BEGIN_V3"; base64 -w 160 v3.json; echo "END_V3"
